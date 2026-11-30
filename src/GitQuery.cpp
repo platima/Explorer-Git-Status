@@ -165,6 +165,7 @@ bool EqualsIgnoreCase(const wchar_t* a, size_t aLen, const wchar_t* b)
 std::vector<wchar_t> BuildGitEnvironment(const std::wstring& folder)
 {
     static const wchar_t* const kReplaced[] = {
+        L"GIT_CONFIG",
         L"GIT_DIR",
         L"GIT_WORK_TREE",
         L"GIT_INDEX_FILE",
@@ -285,11 +286,10 @@ bool RunGit(const std::wstring& workingDir, const std::wstring& args, std::strin
     // Git for Windows' cmd\git.exe is a launcher that starts the real git as a
     // child process, so run everything in a job object: closing the job (on
     // any return path) kills the whole process tree, e.g. after a timeout.
-    // Jobs do not nest before Windows 8; if the host is already in one the
-    // assignment fails and we carry on without, killing just the launcher.
+    // Jobs do not nest before Windows 8; if the host is already in one and
+    // assignment fails, refuse the query while the process is still suspended.
     Handle job;
     job.h = CreateJobObjectW(nullptr, nullptr);
-    bool jobAssigned = false;
     if (job.h)
     {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
@@ -300,6 +300,9 @@ bool RunGit(const std::wstring& workingDir, const std::wstring& args, std::strin
             job.h = nullptr;
         }
     }
+
+    if (!job.h)
+        return false;
 
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessW(git.c_str(), mutableCommandLine.data(), nullptr, nullptr, TRUE,
@@ -312,15 +315,14 @@ bool RunGit(const std::wstring& workingDir, const std::wstring& args, std::strin
     process.h = pi.hProcess;
     thread.h = pi.hThread;
 
-    if (job.h)
-        jobAssigned = AssignProcessToJobObject(job.h, process.h) != FALSE;
+    if (!AssignProcessToJobObject(job.h, process.h))
+    {
+        TerminateProcess(process.h, 1);
+        WaitForSingleObject(process.h, INFINITE);
+        return false;
+    }
 
-    auto kill = [&]() {
-        if (jobAssigned)
-            TerminateJobObject(job.h, 1);
-        else
-            TerminateProcess(process.h, 1);
-    };
+    auto kill = [&]() { TerminateJobObject(job.h, 1); };
 
     if (ResumeThread(thread.h) == static_cast<DWORD>(-1))
     {
@@ -409,6 +411,87 @@ std::string ReadSmallFile(const std::wstring& path, size_t limit)
     text.resize(read);
     return text;
 }
+
+bool Utf8ToWide(const std::string& text, std::wstring& result)
+{
+    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
+                                         nullptr, 0);
+    if (size <= 0)
+        return false;
+    result.resize(size);
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
+                               &result[0], size) == size;
+}
+
+bool ResolveGitDir(const std::wstring& folder, const std::wstring& dotGit, DWORD attributes, std::wstring& gitDir)
+{
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY)
+    {
+        gitDir = dotGit;
+        return true;
+    }
+
+    const std::string pointer = ReadSmallFile(dotGit, 4096);
+    if (IsUncGitdirPointer(pointer))
+        return false;
+    const std::string prefix = "gitdir: ";
+    if (pointer.compare(0, prefix.size(), prefix) != 0)
+        return false;
+
+    std::string targetText = pointer.substr(prefix.size());
+    while (!targetText.empty() && (targetText.back() == '\r' || targetText.back() == '\n'))
+        targetText.pop_back();
+    std::wstring target;
+    if (!Utf8ToWide(targetText, target) || target.empty() || IsUncPath(target))
+        return false;
+
+    std::wstring fullPath;
+    if (target.size() >= 3 && target[1] == L':' && (target[2] == L'\\' || target[2] == L'/'))
+        fullPath = target;
+    else if (target[0] == L'\\' || target[0] == L'/')
+    {
+        if (folder.size() < 2 || folder[1] != L':')
+            return false;
+        fullPath = folder.substr(0, 2) + target;
+    }
+    else
+    {
+        fullPath = folder + L"\\" + target;
+    }
+
+    DWORD length = GetFullPathNameW(fullPath.c_str(), 0, nullptr, nullptr);
+    if (length == 0)
+        return false;
+    std::vector<wchar_t> buffer(length);
+    length = GetFullPathNameW(fullPath.c_str(), static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);
+    if (length == 0 || length >= buffer.size())
+        return false;
+    gitDir.assign(buffer.data(), length);
+    return !IsUncPath(gitDir);
+}
+
+bool HasUncCommonDir(const std::wstring& gitDir)
+{
+    std::wstring path = gitDir;
+    if (!path.empty() && path.back() != L'\\' && path.back() != L'/')
+        path += L'\\';
+    path += L"commondir";
+
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+        return false;
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY)
+        return true;
+
+    const std::string content = ReadSmallFile(path, 4096);
+    if (content.empty() || content.size() == 4096)
+        return true;
+    std::string targetText = content;
+    while (!targetText.empty() && (targetText.back() == '\r' || targetText.back() == '\n'))
+        targetText.pop_back();
+    std::wstring target;
+    return !Utf8ToWide(targetText, target) || IsUncPath(target);
+}
 } // namespace
 
 RepoStatus QueryRepoStatus(const std::wstring& folder)
@@ -421,17 +504,17 @@ RepoStatus QueryRepoStatus(const std::wstring& folder)
     if (attributes == INVALID_FILE_ATTRIBUTES)
         return RepoStatus::NotRepo;
 
-    // A `.git` file (worktrees, submodules) points at the real git directory.
-    // Git follows whatever it says, including a network share, which would
-    // make Explorer contact a server of the repository author's choosing.
-    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) && IsUncGitdirPointer(ReadSmallFile(dotGit, 4096)))
+    // Git follows both `.git` pointers and `commondir` paths during repository
+    // discovery, before the config check can refuse a repository.
+    std::wstring gitDir;
+    if (!ResolveGitDir(folder, dotGit, attributes, gitDir) || HasUncCommonDir(gitDir))
         return RepoStatus::Error;
 
     // Explorer runs this for any folder the user merely browses to, e.g. an
     // extracted download. Never let repository-controlled configuration run
     // commands or reach other files:
-    //   * repositories whose own config defines filters, Git LFS extensions,
-    //     includes, or excludes/attributes files are refused (settings from the
+    //   * repositories whose own config defines filters, Git LFS extensions or
+    //     storage, includes, or excludes/attributes files are refused (settings from the
     //     user's global and system config, such as Git LFS, are trusted),
     //   * `--no-includes` keeps this query itself from following an include,
     //   * `--work-tree=.` ignores core.worktree, which git resolves before it
@@ -458,7 +541,7 @@ RepoStatus QueryRepoStatus(const std::wstring& folder)
     std::string output;
     if (!RunGit(folder,
                 L"--no-optional-locks --work-tree=. -c core.fsmonitor=false -c core.hooksPath=NUL "
-                L"status --porcelain=v2 --branch --ignore-submodules=dirty",
+                L"status --porcelain=v2 --branch --ignore-submodules=dirty --untracked-files=normal",
                 output, false, kStatusOutputLimit, &truncated))
         return RepoStatus::Error;
 

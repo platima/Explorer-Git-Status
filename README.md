@@ -20,9 +20,10 @@ there. Each lookup only reads an in-memory cache:
 
 1. The first time a folder is shown it has no badge, and the folder is queued
    for a background worker thread.
-2. The worker runs `git status --porcelain=v2 --branch` and caches the result,
-   then asks Explorer to redraw that folder so the badge appears. Folders
-   asked about most recently are checked first.
+2. The worker runs `git status --porcelain=v2 --branch
+   --untracked-files=normal` and caches the result, then asks Explorer to
+   redraw that folder so the badge appears. Folders asked about most recently
+   are checked first.
 3. Later lookups use the cached result. Once an entry is older than 30
    seconds, the next time Explorer asks about that folder (a redraw, a
    navigation or F5) the old badge is shown and a fresh check runs in the
@@ -46,18 +47,19 @@ files:
 
 * Repositories whose own config (`.git/config`, or the per-worktree config)
   defines any of these get no badge: `filter.*.clean` or `filter.*.process`
-  commands, Git LFS `lfs.extension.*` commands, `include` or `includeIf`
-  entries, or `core.excludesFile` or `core.attributesFile`. Filters set up in
-  your own global or system config, such as Git LFS, still work. Repositories
-  that use `include.path` in their local config therefore get no badge.
-* A `.git` file that points at a network path gets no badge, and
-  `core.worktree` is ignored.
+  commands, Git LFS `lfs.extension.*` commands or `lfs.storage` paths, `include`
+  or `includeIf` entries, or `core.excludesFile` or `core.attributesFile`.
+  Filters set up in your own global or system config, such as Git LFS, still
+  work. Repositories that use `include.path` in their local config therefore
+  get no badge.
+* A `.git` file or `commondir` file that points at a network path gets no
+  badge, and `core.worktree` is ignored.
 * `core.fsmonitor` and hooks are turned off for the status call.
 * Git is started with `GIT_ALLOW_PROTOCOL=none` and `GIT_NO_LAZY_FETCH=1`, so
   a repository can't make `git status` fetch from a remote and run its
   `core.sshCommand` or other transport commands. Git also never walks up out
-  of the folder into an enclosing repository, and `GIT_DIR` and similar
-  variables from Explorer's own environment are not passed on.
+  of the folder into an enclosing repository, and `GIT_CONFIG`, `GIT_DIR` and
+  similar variables from Explorer's own environment are not passed on.
 * Submodule working trees are not inspected (`--ignore-submodules=dirty`).
 * `git.exe` is only looked up in absolute local `PATH` entries and the
   standard Git for Windows install locations. Explorer's current directory is

@@ -24,14 +24,6 @@ std::wstring TrimPath(PCWSTR path)
     return trimmed;
 }
 
-// Case-insensitive cache key for a trimmed path. Only used for lookups.
-std::wstring CacheKey(const std::wstring& trimmed)
-{
-    std::wstring key(trimmed);
-    if (!key.empty())
-        CharLowerBuffW(&key[0], static_cast<DWORD>(key.size()));
-    return key;
-}
 } // namespace
 
 OverlayHandler::OverlayHandler(const OverlayInfo& info) : m_info(info)
@@ -96,7 +88,7 @@ IFACEMETHODIMP OverlayHandler::IsMemberOf(PCWSTR path, DWORD attributes)
         // Non-blocking: returns the cached value and schedules a background
         // refresh if needed, so Explorer never waits on git.
         const std::wstring trimmed = TrimPath(path);
-        RepoStatus status = GetStatusCache().Get(CacheKey(trimmed), trimmed);
+        RepoStatus status = GetStatusCache().Get(trimmed, trimmed);
         return status == m_info.status ? S_OK : S_FALSE;
     }
     catch (...)

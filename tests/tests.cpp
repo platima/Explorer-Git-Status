@@ -181,6 +181,7 @@ void TestUntrustedConfigPattern()
     CHECK(matches(L"filter.a.b.clean")); // Subsection containing a dot.
     CHECK(matches(L"lfs.extension.foo.clean"));
     CHECK(matches(L"lfs.extension.foo.smudge"));
+    CHECK(matches(L"lfs.storage"));
     CHECK(matches(L"include.path"));
     CHECK(matches(L"includeif.gitdir:c:/work/.path"));
     CHECK(matches(L"core.excludesfile"));
@@ -288,6 +289,24 @@ void TestCacheKeyAndPathSpelling()
     CHECK(Equal(log.Queried(), { L"C:\\Repo" }));
     CHECK(Equal(log.Notified(), { L"C:\\Repo" }));
     CHECK(cache.Size() == 1);
+}
+
+void TestCacheKeysPreserveCase()
+{
+    Log log;
+    StatusCache cache(
+        [&](const std::wstring& path) {
+            log.Query(path);
+            return RepoStatus::Clean;
+        },
+        nullptr, std::chrono::hours(1));
+
+    cache.Get(L"C:\\Repo");
+    cache.Get(L"C:\\repo");
+    cache.WaitIdle();
+
+    CHECK(cache.Size() == 2);
+    CHECK(Equal(log.Queried(), { L"C:\\repo", L"C:\\Repo" }));
 }
 
 void TestCacheRefreshesStaleEntriesInBackground()
@@ -503,6 +522,30 @@ void TestCacheTrimKeepsEntriesBeingChecked()
     CHECK(announcedA == 1);
 }
 
+void TestCacheTrimWhileAllEntriesAreQueued()
+{
+    Event entered, release;
+    StatusCache cache(
+        [&](const std::wstring&) {
+            entered.Set();
+            release.Wait();
+            return RepoStatus::Clean;
+        },
+        nullptr, std::chrono::hours(1), 2);
+
+    cache.Get(L"c:\\first");
+    CHECK(entered.Wait());
+    for (int i = 0; i < 100; ++i)
+        cache.Get(L"c:\\queued" + std::to_wstring(i));
+    CHECK(cache.Size() == 101);
+
+    release.Set();
+    cache.WaitIdle();
+    cache.Get(L"c:\\after");
+    CHECK(cache.Size() == 1);
+    cache.WaitIdle();
+}
+
 void TestCacheManyThreads()
 {
     Log log;
@@ -583,6 +626,7 @@ int main()
     TestUncGitdirPointer();
     TestCacheIsNonBlockingAndCaches();
     TestCacheKeyAndPathSpelling();
+    TestCacheKeysPreserveCase();
     TestCacheRefreshesStaleEntriesInBackground();
     TestCachePicksUpNewRepository();
     TestCacheRedrawsOnlyWhenTheBadgeChanges();
@@ -591,6 +635,7 @@ int main()
     TestCacheNewestRequestIsCheckedFirst();
     TestCacheTrim();
     TestCacheTrimKeepsEntriesBeingChecked();
+    TestCacheTrimWhileAllEntriesAreQueued();
     TestCacheManyThreads();
     TestCacheShutdownWithPendingWork();
 

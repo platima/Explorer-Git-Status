@@ -70,6 +70,11 @@ size_t StatusCache::Size() const
 void StatusCache::TrimLocked()
 {
     if (m_entries.size() < m_maxEntries)
+    {
+        m_trimBlocked = false;
+        return;
+    }
+    if (m_trimBlocked)
         return;
 
     // Drop everything that is not waiting for the worker; it will simply be
@@ -81,6 +86,7 @@ void StatusCache::TrimLocked()
         else
             it = m_entries.erase(it);
     }
+    m_trimBlocked = m_entries.size() >= m_maxEntries;
 }
 
 void StatusCache::WorkerLoop()
@@ -133,6 +139,7 @@ void StatusCache::WorkerLoop()
             entry.checked = Clock::now();
             entry.hasResult = true;
             entry.queued = false;
+            m_trimBlocked = false;
         }
 
         if (changed && m_notify)

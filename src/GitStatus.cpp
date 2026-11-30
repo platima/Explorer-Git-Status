@@ -52,6 +52,7 @@ RepoStatus ParsePorcelainV2(const std::string& output)
 const wchar_t* const kUntrustedConfigPattern =
     L"^(filter\\..*\\.(clean|process)"
     L"|lfs\\.extension\\..*"
+    L"|lfs\\.storage"
     L"|include\\..*"
     L"|includeif\\..*"
     L"|core\\.(excludesfile|attributesfile))$";

@@ -27,7 +27,8 @@ RepoStatus ParsePorcelainV2(const std::string& output);
 // that lets a repository's own configuration run a program, or point git at a
 // file somewhere else, while we only want to read its status:
 //   * filter.*.clean / filter.*.process: programs run to compare file content
-//   * lfs.extension.*: Git LFS runs these from the repository's config
+//   * lfs.extension.* / lfs.storage: Git LFS runs configured extensions and
+//     can store data at an arbitrary path
 //   * include.* / includeIf.*: pull in more configuration from any path
 //   * core.excludesFile / core.attributesFile: read files from any path
 extern const wchar_t* const kUntrustedConfigPattern;
