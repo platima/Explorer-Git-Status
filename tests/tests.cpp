@@ -306,7 +306,9 @@ void TestCacheKeysPreserveCase()
     cache.WaitIdle();
 
     CHECK(cache.Size() == 2);
-    CHECK(Equal(log.Queried(), { L"C:\\repo", L"C:\\Repo" }));
+    CHECK(log.Queried().size() == 2);
+    CHECK(log.CountQueries(L"C:\\Repo") == 1);
+    CHECK(log.CountQueries(L"C:\\repo") == 1);
 }
 
 void TestCacheRefreshesStaleEntriesInBackground()

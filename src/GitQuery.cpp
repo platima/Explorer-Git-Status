@@ -412,6 +412,99 @@ std::string ReadSmallFile(const std::wstring& path, size_t limit)
     return text;
 }
 
+bool HasNoReparsePoints(const std::wstring& path)
+{
+    DWORD length = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (length == 0)
+        return false;
+    std::vector<wchar_t> buffer(length);
+    length = GetFullPathNameW(path.c_str(), static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);
+    if (length == 0 || length >= buffer.size())
+        return false;
+
+    const std::wstring fullPath(buffer.data(), length);
+    std::wstring current;
+    size_t component = 0;
+    if (fullPath.compare(0, 8, L"\\\\?\\UNC\\") == 0)
+    {
+        const size_t serverEnd = fullPath.find_first_of(L"\\/", 8);
+        const size_t shareEnd = serverEnd == std::wstring::npos
+                                    ? std::wstring::npos
+                                    : fullPath.find_first_of(L"\\/", serverEnd + 1);
+        if (serverEnd == std::wstring::npos)
+            return false;
+        if (shareEnd == std::wstring::npos)
+        {
+            current = fullPath;
+            component = fullPath.size();
+        }
+        else
+        {
+            current = fullPath.substr(0, shareEnd + 1);
+            component = shareEnd + 1;
+        }
+    }
+    else if (fullPath.compare(0, 4, L"\\\\?\\") == 0 && fullPath.size() >= 7 &&
+             fullPath[5] == L':' && (fullPath[6] == L'\\' || fullPath[6] == L'/'))
+    {
+        current = fullPath.substr(0, 7);
+        component = 7;
+    }
+    else if (fullPath.size() >= 3 && fullPath[1] == L':' &&
+             (fullPath[2] == L'\\' || fullPath[2] == L'/'))
+    {
+        current = fullPath.substr(0, 3);
+        component = 3;
+    }
+    else if (fullPath.compare(0, 2, L"\\\\") == 0)
+    {
+        const size_t serverEnd = fullPath.find_first_of(L"\\/", 2);
+        const size_t shareEnd = serverEnd == std::wstring::npos
+                                    ? std::wstring::npos
+                                    : fullPath.find_first_of(L"\\/", serverEnd + 1);
+        if (serverEnd == std::wstring::npos)
+            return false;
+        if (shareEnd == std::wstring::npos)
+        {
+            current = fullPath;
+            component = fullPath.size();
+        }
+        else
+        {
+            current = fullPath.substr(0, shareEnd + 1);
+            component = shareEnd + 1;
+        }
+    }
+    else
+    {
+        return false;
+    }
+
+    DWORD attributes = GetFileAttributesW(current.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return false;
+
+    while (component < fullPath.size())
+    {
+        while (component < fullPath.size() && (fullPath[component] == L'\\' || fullPath[component] == L'/'))
+            ++component;
+        if (component == fullPath.size())
+            break;
+
+        const size_t end = fullPath.find_first_of(L"\\/", component);
+        if (!current.empty() && current.back() != L'\\' && current.back() != L'/')
+            current += L'\\';
+        current.append(fullPath, component, end == std::wstring::npos ? std::wstring::npos : end - component);
+        attributes = GetFileAttributesW(current.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            return false;
+        if (end != std::wstring::npos && !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+            return false;
+        component = end == std::wstring::npos ? fullPath.size() : end + 1;
+    }
+    return true;
+}
+
 bool Utf8ToWide(const std::string& text, std::wstring& result)
 {
     const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
@@ -472,6 +565,9 @@ bool ResolveGitDir(const std::wstring& folder, const std::wstring& dotGit, DWORD
 
 bool HasUncCommonDir(const std::wstring& gitDir)
 {
+    if (!HasNoReparsePoints(gitDir))
+        return true;
+
     std::wstring path = gitDir;
     if (!path.empty() && path.back() != L'\\' && path.back() != L'/')
         path += L'\\';
@@ -480,7 +576,7 @@ bool HasUncCommonDir(const std::wstring& gitDir)
     const DWORD attributes = GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES)
         return false;
-    if (attributes & FILE_ATTRIBUTE_DIRECTORY)
+    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
         return true;
 
     const std::string content = ReadSmallFile(path, 4096);
@@ -500,9 +596,13 @@ RepoStatus QueryRepoStatus(const std::wstring& folder)
     if (!dotGit.empty() && dotGit.back() != L'\\')
         dotGit += L'\\';
     dotGit += L".git";
+    if (!HasNoReparsePoints(folder))
+        return RepoStatus::Error;
     const DWORD attributes = GetFileAttributesW(dotGit.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES)
         return RepoStatus::NotRepo;
+    if (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        return RepoStatus::Error;
 
     // Git follows both `.git` pointers and `commondir` paths during repository
     // discovery, before the config check can refuse a repository.

@@ -473,6 +473,73 @@ void TestUncCommonDirIsRefused()
     }
 }
 
+void TestReparsePointsInGitMetadataAreRefused()
+{
+    const DWORD flags = SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+    const std::wstring real = MakeRepo(L"reparse-real");
+    const std::wstring linkedGitDir = g_root + L"\\reparse-git-dir";
+    if (!CreateSymbolicLinkW(linkedGitDir.c_str(), (real + L"\\.git").c_str(), flags))
+    {
+        std::printf("note: symbolic links unavailable, skipping reparse-point checks\n");
+        return;
+    }
+
+    const std::wstring worktree = MakeDir(L"reparse-worktree");
+    CHECK(WriteTextFile(worktree + L"\\.git", "gitdir: " + Utf8(linkedGitDir) + "\n"));
+    CHECK_STATUS(QueryRepoStatus(worktree), RepoStatus::Error);
+
+    const std::wstring target = g_root + L"\\commondir-target";
+    CHECK(WriteTextFile(target, "local\n"));
+    const std::wstring commonLink = real + L"\\.git\\commondir";
+    if (CreateSymbolicLinkW(commonLink.c_str(), target.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+        CHECK_STATUS(QueryRepoStatus(real), RepoStatus::Error);
+    else
+        std::printf("note: file symbolic links unavailable, skipping commondir file check\n");
+}
+
+void TestUncCommonDirToWorkingNetworkShare()
+{
+    const std::wstring main = MakeRepo(L"commondir-unc-main");
+    const std::wstring linked = g_root + L"\\commondir-unc-worktree";
+    CHECK(Git(main, L"worktree add -q \"" + linked + L"\" -b commondir-unc"));
+
+    const std::wstring commonPath = main + L"\\.git";
+    if (commonPath.size() < 3 || commonPath[1] != L':')
+        return;
+    const std::wstring share =
+        L"//localhost/" + std::wstring(1, commonPath[0]) + L"$" + Forward(commonPath.substr(2));
+
+    const std::string pointer = ReadTextFile(linked + L"\\.git");
+    const std::string prefix = "gitdir: ";
+    if (pointer.compare(0, prefix.size(), prefix) != 0)
+    {
+        CHECK(false);
+        return;
+    }
+    std::string target = pointer.substr(prefix.size());
+    while (!target.empty() && (target.back() == '\r' || target.back() == '\n'))
+        target.pop_back();
+    const std::wstring gitDir = WideFromUtf8(target);
+    if (gitDir.empty())
+    {
+        CHECK(false);
+        return;
+    }
+    CHECK(WriteTextFile(gitDir + L"\\commondir", Utf8(share) + "\n"));
+
+    DeleteFileW(g_gitLog.c_str());
+    if (RunProcess(linked, L"git status --porcelain") != 0)
+    {
+        std::string why = ReadTextFile(g_gitLog);
+        if (why.size() > 400)
+            why = why.substr(why.size() - 400);
+        std::printf("note: the administrative share can't be used here, skipping the commondir check (%s)\n",
+                    why.c_str());
+        return;
+    }
+    CHECK_STATUS(QueryRepoStatus(linked), RepoStatus::Error);
+}
+
 void TestUntrustedIncludedFilterIsNeverRun()
 {
     const std::wstring repo = MakeRepo(L"evil-include");
@@ -834,6 +901,8 @@ int main()
     TestUntrustedFilterIsNeverRun();
     TestUntrustedLfsStorageIsRefused();
     TestUncCommonDirIsRefused();
+    TestReparsePointsInGitMetadataAreRefused();
+    TestUncCommonDirToWorkingNetworkShare();
     TestUntrustedIncludedFilterIsNeverRun();
     TestUntrustedFsmonitorIsNeverRun();
     TestUntrustedLfsExtensionIsNeverRun();
