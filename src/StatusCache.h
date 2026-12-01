@@ -40,9 +40,9 @@ public:
     // Returns the cached status for `path` without blocking.
     RepoStatus Get(const std::wstring& path);
 
-    // Same, for callers that look entries up by a normalised `key` (for
-    // example the lower-cased path) but want the query and notify callbacks to
-    // receive the path exactly as the first caller spelled it.
+    // Same, for callers that look entries up by a distinct `key` but want the
+    // query and notify callbacks to receive the path exactly as the first
+    // caller spelled it.
     RepoStatus Get(const std::wstring& key, const std::wstring& path);
 
     // Blocks until the work queue is empty (used by tests).
@@ -76,5 +76,6 @@ private:
     std::deque<std::wstring> m_queue; // Keys, newest last.
     bool m_busy = false;
     bool m_stop = false;
+    bool m_trimBlocked = false;
     std::thread m_worker;
 };
